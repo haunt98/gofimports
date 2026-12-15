@@ -8,8 +8,8 @@ require (
 	github.com/pkg/diff v0.0.0-20241224192749-4e6772a4315c
 	github.com/sourcegraph/conc v0.3.0
 	github.com/urfave/cli/v3 v3.14.0
-	golang.org/x/mod v0.43.0
-	golang.org/x/tools v0.53.0
+	golang.org/x/mod v0.44.0
+	golang.org/x/tools v0.54.0
 )
 
 require (
@@ -19,5 +19,5 @@ require (
 	go.uber.org/atomic v1.7.0 // indirect
 	go.uber.org/multierr v1.9.0 // indirect
 	golang.org/x/sync v0.25.0 // indirect
-	golang.org/x/sys v0.50.0 // indirect
+	golang.org/x/sys v0.51.0 // indirect
 )
