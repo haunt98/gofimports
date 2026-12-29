@@ -103,43 +103,14 @@ func (ft *Formatter) Format(paths ...string) error {
 			continue
 		}
 
-		dirPath := filepath.Clean(path)
-		var goModPath string
-		var foundGoMod bool
-		for {
-			goModPath = filepath.Join(dirPath, "go.mod")
-			fileInfo, err := os.Stat(goModPath)
-			if err == nil &&
-				!fileInfo.IsDir() {
-				foundGoMod = true
-				break
-			}
-
-			// Check ..
-			if dirPath == filepath.Dir(dirPath) {
-				// Reach root
-				break
-			}
-
-			dirPath = filepath.Dir(dirPath)
-		}
-
-		if !foundGoMod {
+		moduleName, err := findModuleName(path)
+		if errors.Is(err, ErrGoModNotExist) {
 			ft.log("Format: go.mod not found for path: [%s], skip", path)
 			continue
 		}
-
-		goModPathBytes, err := os.ReadFile(goModPath)
 		if err != nil {
-			return fmt.Errorf("os: failed to read file: [%s] %w", goModPath, err)
+			return err
 		}
-
-		goModFile, err := modfile.Parse(goModPath, goModPathBytes, nil)
-		if err != nil {
-			return fmt.Errorf("modfile: failed to parse: [%s] %w", goModPath, err)
-		}
-
-		moduleName := goModFile.Module.Mod.Path
 
 		switch dir, err := os.Stat(path); {
 		case err != nil:
@@ -168,6 +139,66 @@ func (ft *Formatter) Format(paths ...string) error {
 	}
 
 	return nil
+}
+
+func findModuleName(path string) (string, error) {
+	for dir := filepath.Clean(path); ; dir = filepath.Dir(dir) {
+		goModPath := filepath.Join(dir, "go.mod")
+		if info, err := os.Stat(goModPath); err == nil && !info.IsDir() {
+			b, err := os.ReadFile(goModPath)
+			if err != nil {
+				return "", fmt.Errorf("os: failed to read file: [%s] %w", goModPath, err)
+			}
+			mod, err := modfile.Parse(goModPath, b, nil)
+			if err != nil {
+				return "", fmt.Errorf("modfile: failed to parse: [%s] %w", goModPath, err)
+			}
+			if mod.Module == nil {
+				return "", ErrGoModEmptyModule
+			}
+			return mod.Module.Mod.Path, nil
+		}
+		if dir == filepath.Dir(dir) {
+			return "", ErrGoModNotExist
+		}
+	}
+}
+
+// FormatStdin groups imports relative to the current module, if any.
+func (ft *Formatter) FormatStdin(r io.Reader, w io.Writer) error {
+	src, err := io.ReadAll(r)
+	if err != nil {
+		return fmt.Errorf("read stdin: %w", err)
+	}
+	if len(src) == 0 {
+		return nil
+	}
+
+	wd, err := os.Getwd()
+	if err != nil {
+		return err
+	}
+	moduleName, err := findModuleName(wd)
+	if err != nil && !errors.Is(err, ErrGoModNotExist) {
+		return err
+	}
+
+	const path = "<standard input>"
+	formatted, err := ft.formatImports(path, src, moduleName)
+	if err != nil {
+		if !ft.isIgnoreError(err) {
+			return err
+		}
+		formatted = src
+	}
+	if !ft.isList && !ft.isDiff {
+		_, err = w.Write(formatted)
+		return err
+	}
+	if bytes.Equal(src, formatted) {
+		return nil
+	}
+	return ft.reportChanges(w, path, src, formatted)
 }
 
 // Copy from gofumpt
@@ -245,18 +276,23 @@ func (ft *Formatter) formatFile(path, moduleName string) error {
 		return ErrAlreadyFormatted
 	}
 
-	if ft.isList {
-		fmt.Println("Formatted: ", path)
-	}
-
 	if ft.isWrite {
 		if err := os.WriteFile(path, formattedBytes, fileInfo.Mode().Perm()); err != nil {
 			return fmt.Errorf("os: failed to write file: [%s] %w", path, err)
 		}
 	}
 
+	return ft.reportChanges(os.Stdout, path, pathBytes, formattedBytes)
+}
+
+func (ft *Formatter) reportChanges(w io.Writer, path string, pathBytes, formattedBytes []byte) error {
+	if ft.isList {
+		if _, err := fmt.Fprintln(w, "Formatted: ", path); err != nil {
+			return err
+		}
+	}
 	if ft.isDiff {
-		if err := diff.Text(path+" before", path+" after", pathBytes, formattedBytes, os.Stdout); err != nil {
+		if err := diff.Text(path+" before", path+" after", pathBytes, formattedBytes, w); err != nil {
 			return fmt.Errorf("diff: failed to slices: %w", err)
 		}
 	}

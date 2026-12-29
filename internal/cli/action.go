@@ -6,6 +6,7 @@ import (
 	"os"
 	"runtime"
 	"runtime/pprof"
+	"slices"
 
 	"github.com/urfave/cli/v3"
 
@@ -38,22 +39,31 @@ func (a *action) getFlags(c *cli.Command) {
 	a.flags.stock = c.Bool(flagStockName)
 
 	if a.flags.verbose {
-		fmt.Printf("flags: %+v\n", a.flags)
+		fmt.Fprintf(c.ErrWriter, "flags: %+v\n", a.flags)
 	}
 }
 
 func (a *action) Run(ctx context.Context, c *cli.Command) error {
 	a.getFlags(c)
 
-	// No flag is set
-	if !a.flags.list &&
-		!a.flags.write &&
-		!a.flags.diff {
-		return a.RunHelp(ctx, c)
+	args := c.Args().Slice()
+	if len(args) > 1 && slices.Contains(args, "-") {
+		return cli.Exit("cannot combine standard input with file paths", 1)
 	}
 
-	// Empty args
-	if c.Args().Len() == 0 {
+	// Keep showing help at a terminal unless stdin was explicitly requested.
+	if len(args) == 0 {
+		if f, ok := c.Reader.(*os.File); ok {
+			if info, err := f.Stat(); err == nil && info.Mode()&os.ModeCharDevice != 0 {
+				return a.RunHelp(ctx, c)
+			}
+		}
+	}
+	stdin := len(args) == 0 || args[0] == "-"
+	if stdin && a.flags.write {
+		return cli.Exit("cannot use -w with standard input", 1)
+	}
+	if !stdin && !a.flags.list && !a.flags.write && !a.flags.diff {
 		return a.RunHelp(ctx, c)
 	}
 
@@ -82,8 +92,11 @@ func (a *action) Run(ctx context.Context, c *cli.Command) error {
 		return fmt.Errorf("imports: failed to new formatter: %w", err)
 	}
 
-	args := c.Args().Slice()
-	if err := ft.Format(args...); err != nil {
+	if stdin {
+		if err := ft.FormatStdin(c.Reader, c.Writer); err != nil {
+			return cli.Exit(err, 1)
+		}
+	} else if err := ft.Format(args...); err != nil {
 		return fmt.Errorf("imports formatter: failed to format %v: %w", args, err)
 	}
 

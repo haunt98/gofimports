@@ -34,7 +34,19 @@ gofimports -l -w -d --company github.com/make-go-great,github.com/haunt98 ./inte
 # - write
 # - stock mode, only split standard and non standard
 gofimports -w --stock ./internal
+
+# Read a Go file from stdin and print the formatted source
+gofimports < main.go
+
+# Use - explicitly, for example to show a diff
+cat main.go | gofimports -d -
 ```
+
+With no paths, gofimports reads piped input or shows help at an interactive terminal.
+Use `-` to read stdin explicitly. The nearest `go.mod` in the working directory or its
+parents determines the local import group. Outside a module, grouping still works
+without a local group. Use `-l` or `-d` to report changes instead of printing the source.
+Stdin cannot be combined with file paths or `-w`.
 
 Example result:
 
