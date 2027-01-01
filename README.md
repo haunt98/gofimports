@@ -34,6 +34,10 @@ gofimports -l -w -d --company github.com/make-go-great,github.com/haunt98 ./inte
 # - write
 # - stock mode, only split standard and non standard
 gofimports -w --stock ./internal
+
+# Format from stdin (output written to stdout; also accepts `-`)
+gofimports < main.go
+gofimports -d - < main.go
 ```
 
 Example result:
