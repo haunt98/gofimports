@@ -90,6 +90,46 @@ func NewFormmater(opts ...FormatterOptionFn) (*Formatter, error) {
 	return ft, nil
 }
 
+// findModuleName walks upward from startDir looking for go.mod and returns its module path.
+func findModuleName(startDir string) (string, bool, error) {
+	dirPath, err := filepath.Abs(startDir)
+	if err != nil {
+		return "", false, fmt.Errorf("filepath: failed to resolve abs path: [%s] %w", startDir, err)
+	}
+	var goModPath string
+	var foundGoMod bool
+	for {
+		goModPath = filepath.Join(dirPath, "go.mod")
+		fileInfo, err := os.Stat(goModPath)
+		if err == nil && !fileInfo.IsDir() {
+			foundGoMod = true
+			break
+		}
+
+		if dirPath == filepath.Dir(dirPath) {
+			break
+		}
+
+		dirPath = filepath.Dir(dirPath)
+	}
+
+	if !foundGoMod {
+		return "", false, nil
+	}
+
+	goModPathBytes, err := os.ReadFile(goModPath)
+	if err != nil {
+		return "", true, fmt.Errorf("os: failed to read file: [%s] %w", goModPath, err)
+	}
+
+	goModFile, err := modfile.Parse(goModPath, goModPathBytes, nil)
+	if err != nil {
+		return "", true, fmt.Errorf("modfile: failed to parse: [%s] %w", goModPath, err)
+	}
+
+	return goModFile.Module.Mod.Path, true, nil
+}
+
 // Accept a list of files or directories
 func (ft *Formatter) Format(paths ...string) error {
 	if len(paths) == 0 {
@@ -103,43 +143,14 @@ func (ft *Formatter) Format(paths ...string) error {
 			continue
 		}
 
-		dirPath := filepath.Clean(path)
-		var goModPath string
-		var foundGoMod bool
-		for {
-			goModPath = filepath.Join(dirPath, "go.mod")
-			fileInfo, err := os.Stat(goModPath)
-			if err == nil &&
-				!fileInfo.IsDir() {
-				foundGoMod = true
-				break
-			}
-
-			// Check ..
-			if dirPath == filepath.Dir(dirPath) {
-				// Reach root
-				break
-			}
-
-			dirPath = filepath.Dir(dirPath)
+		moduleName, foundGoMod, err := findModuleName(path)
+		if err != nil {
+			return err
 		}
-
 		if !foundGoMod {
 			ft.log("Format: go.mod not found for path: [%s], skip", path)
 			continue
 		}
-
-		goModPathBytes, err := os.ReadFile(goModPath)
-		if err != nil {
-			return fmt.Errorf("os: failed to read file: [%s] %w", goModPath, err)
-		}
-
-		goModFile, err := modfile.Parse(goModPath, goModPathBytes, nil)
-		if err != nil {
-			return fmt.Errorf("modfile: failed to parse: [%s] %w", goModPath, err)
-		}
-
-		moduleName := goModFile.Module.Mod.Path
 
 		switch dir, err := os.Stat(path); {
 		case err != nil:
@@ -165,6 +176,70 @@ func (ft *Formatter) Format(paths ...string) error {
 
 	if err := ft.p.Wait(); err != nil {
 		return err
+	}
+
+	return nil
+}
+
+// FormatReader reads Go source from r, formats its imports using the module
+// resolved from moduleDir (if a go.mod exists), and writes output to w.
+func (ft *Formatter) FormatReader(r io.Reader, w io.Writer, moduleDir string) error {
+	const stdinName = "<stdin>"
+
+	inputBytes, err := io.ReadAll(r)
+	if err != nil {
+		return fmt.Errorf("io: failed to read all: %w", err)
+	}
+
+	var moduleName string
+	if !ft.isStock {
+		if moduleDir == "" {
+			moduleDir = "."
+		}
+		foundName, foundGoMod, err := findModuleName(moduleDir)
+		if err != nil {
+			return err
+		}
+		if foundGoMod {
+			moduleName = foundName
+		} else {
+			ft.log("FormatReader: go.mod not found for dir: [%s], continuing without local module", moduleDir)
+		}
+	}
+
+	formattedBytes, err := ft.formatImports(stdinName, inputBytes, moduleName)
+	if err != nil {
+		if errors.Is(err, ErrGoGeneratedFile) || errors.Is(err, ErrEmptyImport) {
+			formattedBytes = inputBytes
+		} else {
+			return err
+		}
+	}
+
+	changed := !bytes.Equal(inputBytes, formattedBytes)
+
+	if ft.isList {
+		if changed {
+			if _, err := fmt.Fprintln(w, stdinName); err != nil {
+				return fmt.Errorf("io: failed to write list output: %w", err)
+			}
+		}
+		if !ft.isDiff {
+			return nil
+		}
+	}
+
+	if ft.isDiff {
+		if changed {
+			if err := diff.Text(stdinName+" before", stdinName+" after", inputBytes, formattedBytes, w); err != nil {
+				return fmt.Errorf("diff: failed to slices: %w", err)
+			}
+		}
+		return nil
+	}
+
+	if _, err := w.Write(formattedBytes); err != nil {
+		return fmt.Errorf("io: failed to write formatted output: %w", err)
 	}
 
 	return nil

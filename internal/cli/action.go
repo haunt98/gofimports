@@ -2,7 +2,9 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"runtime"
 	"runtime/pprof"
@@ -13,7 +15,9 @@ import (
 )
 
 type action struct {
-	flags struct {
+	stdin  io.Reader
+	stdout io.Writer
+	flags  struct {
 		companyPrefix string
 		list          bool
 		write         bool
@@ -42,19 +46,39 @@ func (a *action) getFlags(c *cli.Command) {
 	}
 }
 
+func (a *action) isStdinPiped() bool {
+	if a.stdin != nil {
+		return true
+	}
+	stat, err := os.Stdin.Stat()
+	if err != nil {
+		return false
+	}
+	return (stat.Mode() & os.ModeCharDevice) == 0
+}
+
 func (a *action) Run(ctx context.Context, c *cli.Command) error {
 	a.getFlags(c)
 
-	// No flag is set
-	if !a.flags.list &&
-		!a.flags.write &&
-		!a.flags.diff {
-		return a.RunHelp(ctx, c)
-	}
+	args := c.Args().Slice()
+	useStdin := (len(args) == 1 && args[0] == "-") || (len(args) == 0 && a.isStdinPiped())
 
-	// Empty args
-	if c.Args().Len() == 0 {
-		return a.RunHelp(ctx, c)
+	if useStdin {
+		if a.flags.write {
+			return errors.New("cannot use -w with standard input")
+		}
+	} else {
+		// No flag is set
+		if !a.flags.list &&
+			!a.flags.write &&
+			!a.flags.diff {
+			return a.RunHelp(ctx, c)
+		}
+
+		// Empty args
+		if len(args) == 0 {
+			return a.RunHelp(ctx, c)
+		}
 	}
 
 	if a.flags.profiler {
@@ -82,9 +106,22 @@ func (a *action) Run(ctx context.Context, c *cli.Command) error {
 		return fmt.Errorf("imports: failed to new formatter: %w", err)
 	}
 
-	args := c.Args().Slice()
-	if err := ft.Format(args...); err != nil {
-		return fmt.Errorf("imports formatter: failed to format %v: %w", args, err)
+	if useStdin {
+		r := a.stdin
+		if r == nil {
+			r = os.Stdin
+		}
+		w := a.stdout
+		if w == nil {
+			w = os.Stdout
+		}
+		if err := ft.FormatReader(r, w, "."); err != nil {
+			return fmt.Errorf("imports formatter: failed to format stdin: %w", err)
+		}
+	} else {
+		if err := ft.Format(args...); err != nil {
+			return fmt.Errorf("imports formatter: failed to format %v: %w", args, err)
+		}
 	}
 
 	if a.flags.profiler {
